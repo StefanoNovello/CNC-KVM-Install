@@ -1,0 +1,41 @@
+#!/bin/bash
+case "$1" in
+    connection)
+        case "$2" in
+            show)
+                if [ "$3" = "intMgmt" ]; then
+                    echo "NAME  TYPE    DEVICE"
+                    echo "intMgmt  bridge  intMgmt"
+                    exit 0
+                else
+                    exit 1
+                fi
+                ;;
+            add)
+                exit 0
+                ;;
+            modify)
+                exit 0
+                ;;
+            up)
+                exit 0
+                ;;
+            delete)
+                exit 0
+                ;;
+            down)
+                exit 0
+                ;;
+            *)
+                exit 1
+                ;;
+        esac
+        ;;
+    -g)
+        echo "intMgmt"
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac
