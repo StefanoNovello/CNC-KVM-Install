@@ -20,6 +20,7 @@ This test suite provides:
 ├── reports/                   # Test execution reports
 ├── run_all_tests.sh          # Master test runner
 ├── test_cnc_xml_tool.sh      # cnc_xml_tool.sh tests
+├── test_cnc_cluster_xml_helper.sh # cnc_cluster_xml_helper.py tests
 ├── test_cnc_network.sh       # cnc_network.sh tests
 ├── test_cnc_network_setup.sh # cnc_network_setup.sh tests
 ├── test_cnc_precheck.sh      # cnc_precheck.sh tests
@@ -39,6 +40,7 @@ bash /home/admin/tests/run_all_tests.sh
 
 ```bash
 bash /home/admin/tests/test_cnc_xml_tool.sh
+bash /home/admin/tests/test_cnc_cluster_xml_helper.sh
 bash /home/admin/tests/test_cnc_network.sh
 bash /home/admin/tests/test_cnc_network_setup.sh
 bash /home/admin/tests/test_cnc_precheck.sh
@@ -67,6 +69,19 @@ bash /home/admin/tests/test_cnc_switch_to_sriov.sh
 - ✓ tmux as first execution gate
 - ✓ SSH interface detection
 - ✓ Mock nmcli integration
+
+### cnc_cluster_xml_helper.py
+
+- ✓ Generates node XMLs from node1..N (always includes node1)
+- ✓ Increments IPv4 addresses per node index
+- ✓ Increments IPv6 addresses for dual-stack deployment
+- ✓ Enforces role split (first three Hybrid, rest Worker)
+- ✓ Enforces `IsSeed=True` for node1 and `IsSeed=False` for node2+
+- ✓ Rejects unsupported deployment values
+- ✓ Generates unique VMName values per node
+- ✓ Preserves VIP DNS names identically across all nodes
+- ✓ Rejects VIP values that match node interface IPs
+- ✓ Supports default input (`./ovf-env.xml`) and default output dir (`./cluster_xmls`)
 
 #### Declarative topology usage examples
 

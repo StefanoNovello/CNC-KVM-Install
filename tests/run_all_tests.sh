@@ -89,6 +89,7 @@ print_header
 
 # Run all test suites
 run_test_suite "cnc_xml_tool.sh"    "$TEST_DIR/test_cnc_xml_tool.sh"
+run_test_suite "cnc_cluster_xml_helper.py" "$TEST_DIR/test_cnc_cluster_xml_helper.sh"
 run_test_suite "cnc_network"        "$TEST_DIR/test_cnc_network.sh"
 run_test_suite "cnc_precheck.sh"    "$TEST_DIR/test_cnc_precheck.sh"
 run_test_suite "cnc_install_vm.sh"  "$TEST_DIR/test_cnc_install_vm.sh"

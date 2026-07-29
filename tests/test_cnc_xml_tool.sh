@@ -123,6 +123,46 @@ test_network_conf_option_rejects_missing_file() {
     assert_not_equals "0" "$rc" "--network-conf fails when file is missing"
 }
 
+test_deployment_modes_documented_and_supported() {
+    local output_file="$TEST_TMPDIR/generated_deployment.xml"
+
+    bash "$SCRIPT_UNDER_TEST" --generate --output "$output_file" >/dev/null 2>&1
+    local rc=$?
+
+    assert_exit_code 0 "$rc" "Generate XML for deployment-mode checks"
+    assert_file_contains "$output_file" 'oe:key="Deployment"' "XML contains Deployment key"
+    assert_file_contains "$output_file" 'oe:value="cnc_ipv4"' "Default deployment is cnc_ipv4"
+    assert_file_contains "$output_file" 'cnc_ipv6' "XML documents cnc_ipv6 deployment mode"
+    assert_file_contains "$output_file" 'cnc_dual' "XML documents cnc_dual deployment mode"
+
+    assert_file_contains "$SCRIPT_UNDER_TEST" "deployment_requires_ipv6" "Validator has deployment-based IPv6 checks"
+    assert_file_contains "$SCRIPT_UNDER_TEST" "must be one of: cnc_ipv4, cnc_ipv6, cnc_dual" "Validator allows all documented deployment values"
+}
+
+test_log_falls_back_to_devnull_when_unwritable() {
+    local output_file="$TEST_TMPDIR/generated_unwritable_log.xml"
+    local no_log_dir="$TEST_TMPDIR/no_log_perm"
+
+    mkdir -p "$no_log_dir"
+    chmod 500 "$no_log_dir"
+
+    local output
+    output=$(LOG_FILE="$no_log_dir/cnc_xml_tool.log" \
+             REPORT_FILE="$no_log_dir/cnc_xml_tool_report.txt" \
+             bash "$SCRIPT_UNDER_TEST" --generate --output "$output_file" 2>&1)
+    local rc=$?
+
+    chmod 700 "$no_log_dir"
+
+    assert_exit_code 0 "$rc" "Generation succeeds when log/report paths are not writable"
+    assert_file_exists "$output_file" "Generated XML still created when logging is disabled"
+    if echo "$output" | grep -q "logging redirected to /dev/null"; then
+        assert_pass "Warning shown when log file is not writable"
+    else
+        assert_fail "Missing warning for unwritable log file"
+    fi
+}
+
 # --- Run All Tests -------------------------------------------------------
 
 echo -e "${BOLD}${CYAN}═══════════════════════════════════════════════════════${NC}"
@@ -138,5 +178,7 @@ run_test "Password Validation Regex Fix" test_password_validation_regex_fix
 run_test "Generate and Validate Pipeline" test_generate_and_validate_pipeline
 run_test "Generate With Network Conf Defaults" test_generate_with_network_conf_defaults
 run_test "Network Conf Missing File" test_network_conf_option_rejects_missing_file
+run_test "Deployment Modes Documented And Supported" test_deployment_modes_documented_and_supported
+run_test "Log Fallback To DevNull When Unwritable" test_log_falls_back_to_devnull_when_unwritable
 
 print_test_summary

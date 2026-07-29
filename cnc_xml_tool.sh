@@ -20,8 +20,8 @@
 # =============================================================================
 
 # --- Log / report files ------------------------------------------------------
-LOG_FILE="/var/log/cnc_xml_tool.log"
-REPORT_FILE="/var/log/cnc_xml_tool_report_$(date +%Y%m%d_%H%M%S).txt"
+LOG_FILE="${LOG_FILE:-/var/log/cnc_xml_tool.log}"
+REPORT_FILE="${REPORT_FILE:-/var/log/cnc_xml_tool_report_$(date +%Y%m%d_%H%M%S).txt}"
 
 # --- Runtime state -----------------------------------------------------------
 ERRORS=()
@@ -52,6 +52,33 @@ NC='\033[0m'
 # =============================================================================
 # HELPERS
 # =============================================================================
+
+is_file_path_writable() {
+    local path="$1"
+    local dir
+
+    [ "$path" = "/dev/null" ] && return 0
+
+    dir=$(dirname "$path")
+    [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 1
+
+    : >> "$path" 2>/dev/null
+}
+
+init_log_paths() {
+    local requested_log_file="$LOG_FILE"
+    local requested_report_file="$REPORT_FILE"
+
+    if ! is_file_path_writable "$LOG_FILE"; then
+        LOG_FILE="/dev/null"
+        echo -e "  ${YELLOW}[WARN]${NC}  Cannot write log file ${requested_log_file}; logging redirected to /dev/null"
+    fi
+
+    if ! is_file_path_writable "$REPORT_FILE"; then
+        REPORT_FILE="/dev/null"
+        echo -e "  ${YELLOW}[WARN]${NC}  Cannot write report file ${requested_report_file}; report redirected to /dev/null"
+    fi
+}
 
 log() {
     local level="$1"
@@ -301,6 +328,32 @@ is_valid_ipv4() {
     return 0
 }
 
+is_placeholder_value() {
+    local v="$1"
+    [[ "$v" =~ ^REQUIRED: ]]
+}
+
+is_valid_ipv6() {
+    local ip="$1"
+    [ -n "$ip" ] || return 1
+    [[ "$ip" == *:* ]] || return 1
+    [[ "$ip" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+    [[ "$ip" != *:::* ]] || return 1
+    return 0
+}
+
+is_valid_ipv6_prefix() {
+    local p="$1"
+    [[ "$p" =~ ^[0-9]+$ ]] || return 1
+    [ "$p" -ge 0 ] && [ "$p" -le 128 ]
+}
+
+is_disabled_ipv6_value() {
+    local v
+    v=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    [ "$v" = "::0" ] || [ "$v" = "0:0:0:0:0:0:0:0" ]
+}
+
 # Validate IPv4 netmask in dotted decimal
 is_valid_netmask() {
     local mask="$1"
@@ -474,6 +527,13 @@ validate_xml() {
     local DataVIP             ; DataVIP=$(             xml_get "$XML_FILE" "DataVIP")
     local DataVIPName         ; DataVIPName=$(         xml_get "$XML_FILE" "DataVIPName")
     local DNSv4               ; DNSv4=$(               xml_get "$XML_FILE" "DNSv4")
+    local MgmtIPv6            ; MgmtIPv6=$(            xml_get "$XML_FILE" "ManagementIPv6Address")
+    local MgmtIPv6GW          ; MgmtIPv6GW=$(          xml_get "$XML_FILE" "ManagementIPv6Gateway")
+    local MgmtIPv6Mask        ; MgmtIPv6Mask=$(        xml_get "$XML_FILE" "ManagementIPv6Netmask")
+    local DataIPv6            ; DataIPv6=$(            xml_get "$XML_FILE" "DataIPv6Address")
+    local DataIPv6GW          ; DataIPv6GW=$(          xml_get "$XML_FILE" "DataIPv6Gateway")
+    local DataIPv6Mask        ; DataIPv6Mask=$(        xml_get "$XML_FILE" "DataIPv6Netmask")
+    local DNSv6               ; DNSv6=$(               xml_get "$XML_FILE" "DNSv6")
 
     # Log all extracted values
     log INFO "Extracted values:"
@@ -481,9 +541,13 @@ validate_xml() {
                Deployment Domain Timezone NTP ThinProvisioned EnableSkip \
                EnforcePodRes IgnoreDiag bckup_min_percent logfs ddatafs ssd \
                ramdisk K8sPodNet K8sSvcNet MgmtIP MgmtMask MgmtGW MgmtVIP \
-               MgmtVIPName DataIP DataMask DataGW DataVIP DataVIPName DNSv4; do
+               MgmtVIPName DataIP DataMask DataGW DataVIP DataVIPName DNSv4 \
+               MgmtIPv6 MgmtIPv6GW MgmtIPv6Mask DataIPv6 DataIPv6GW DataIPv6Mask DNSv6; do
         log INFO "  ${var} = ${!var:-<empty>}"
     done
+
+    local deployment_requires_ipv4=false
+    local deployment_requires_ipv6=false
 
     # -------------------------------------------------------------------------
     # 2. Mandatory field checks
@@ -591,13 +655,34 @@ validate_xml() {
             record_error "IgnoreDiagnosticsCheckFailure: '${IgnoreDiag}' – must be 'True' or 'False'" ;;
     esac
 
+    # Deployment
+    log STEP "Deployment"
+    case "$Deployment" in
+        cnc_ipv4)
+            deployment_requires_ipv4=true
+            record_info "Deployment: cnc_ipv4 (IPv4-only deployment)" ;;
+        cnc_ipv6)
+            deployment_requires_ipv6=true
+            record_info "Deployment: cnc_ipv6 (IPv6-only deployment)" ;;
+        cnc_dual)
+            deployment_requires_ipv4=true
+            deployment_requires_ipv6=true
+            record_info "Deployment: cnc_dual (dual-stack deployment)" ;;
+        "")
+            record_error "Deployment is empty – must be one of: cnc_ipv4, cnc_ipv6, cnc_dual" ;;
+        *)
+            record_error "Deployment: '${Deployment}' is not valid – must be one of: cnc_ipv4, cnc_ipv6, cnc_dual" ;;
+    esac
+
     # -------------------------------------------------------------------------
     # 3. Network – Management
     # -------------------------------------------------------------------------
     log SECTION "Network – Management"
 
     log STEP "ManagementIPv4Address"
-    if [ -z "$MgmtIP" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "ManagementIPv4Address not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtIP" ]; then
         record_error "ManagementIPv4Address is empty"
     elif is_valid_ipv4 "$MgmtIP"; then
         record_info "ManagementIPv4Address: ${MgmtIP} (valid IPv4)"
@@ -619,7 +704,9 @@ validate_xml() {
     fi
 
     log STEP "ManagementIPv4Netmask"
-    if [ -z "$MgmtMask" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "ManagementIPv4Netmask not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtMask" ]; then
         record_error "ManagementIPv4Netmask is empty"
     elif is_valid_netmask "$MgmtMask"; then
         record_info "ManagementIPv4Netmask: ${MgmtMask} (valid)"
@@ -628,7 +715,9 @@ validate_xml() {
     fi
 
     log STEP "ManagementIPv4Gateway"
-    if [ -z "$MgmtGW" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "ManagementIPv4Gateway not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtGW" ]; then
         record_error "ManagementIPv4Gateway is empty – install will fail without a reachable gateway"
     elif is_valid_ipv4 "$MgmtGW"; then
         record_info "ManagementIPv4Gateway: ${MgmtGW} (valid IPv4)"
@@ -638,7 +727,9 @@ validate_xml() {
     fi
 
     log STEP "ManagementVIP"
-    if [ -z "$MgmtVIP" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "ManagementVIP not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtVIP" ]; then
         record_error "ManagementVIP is empty"
     elif is_valid_ipv4 "$MgmtVIP"; then
         record_info "ManagementVIP: ${MgmtVIP} (valid IPv4)"
@@ -666,7 +757,9 @@ validate_xml() {
     log SECTION "Network – Data"
 
     log STEP "DataIPv4Address"
-    if [ -z "$DataIP" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "DataIPv4Address not required for deployment '${Deployment}'"
+    elif [ -z "$DataIP" ]; then
         record_error "DataIPv4Address is empty"
     elif is_valid_ipv4 "$DataIP"; then
         record_info "DataIPv4Address: ${DataIP} (valid IPv4)"
@@ -691,7 +784,9 @@ validate_xml() {
     fi
 
     log STEP "DataIPv4Netmask"
-    if [ -z "$DataMask" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "DataIPv4Netmask not required for deployment '${Deployment}'"
+    elif [ -z "$DataMask" ]; then
         record_error "DataIPv4Netmask is empty"
     elif is_valid_netmask "$DataMask"; then
         record_info "DataIPv4Netmask: ${DataMask} (valid)"
@@ -700,7 +795,9 @@ validate_xml() {
     fi
 
     log STEP "DataIPv4Gateway"
-    if [ -z "$DataGW" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "DataIPv4Gateway not required for deployment '${Deployment}'"
+    elif [ -z "$DataGW" ]; then
         record_error "DataIPv4Gateway is empty – install will fail without a reachable gateway"
     elif is_valid_ipv4 "$DataGW"; then
         record_info "DataIPv4Gateway: ${DataGW} (valid IPv4)"
@@ -710,7 +807,9 @@ validate_xml() {
     fi
 
     log STEP "DataVIP"
-    if [ -z "$DataVIP" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "DataVIP not required for deployment '${Deployment}'"
+    elif [ -z "$DataVIP" ]; then
         record_error "DataVIP is empty"
     elif is_valid_ipv4 "$DataVIP"; then
         record_info "DataVIP: ${DataVIP} (valid IPv4)"
@@ -724,12 +823,85 @@ validate_xml() {
     fi
 
     # -------------------------------------------------------------------------
-    # 5. DNS and NTP reachability
+    # 5. Network – IPv6 (when required by deployment mode)
+    # -------------------------------------------------------------------------
+    log SECTION "Network – IPv6"
+
+    log STEP "ManagementIPv6Address"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "ManagementIPv6Address not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtIPv6" ] || is_placeholder_value "$MgmtIPv6" || is_disabled_ipv6_value "$MgmtIPv6"; then
+        record_error "ManagementIPv6Address must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6 "$MgmtIPv6"; then
+        record_info "ManagementIPv6Address: ${MgmtIPv6} (valid IPv6)"
+    else
+        record_error "ManagementIPv6Address: '${MgmtIPv6}' is not a valid IPv6 address"
+    fi
+
+    log STEP "ManagementIPv6Gateway"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "ManagementIPv6Gateway not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtIPv6GW" ] || is_placeholder_value "$MgmtIPv6GW" || is_disabled_ipv6_value "$MgmtIPv6GW"; then
+        record_error "ManagementIPv6Gateway must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6 "$MgmtIPv6GW"; then
+        record_info "ManagementIPv6Gateway: ${MgmtIPv6GW} (valid IPv6)"
+    else
+        record_error "ManagementIPv6Gateway: '${MgmtIPv6GW}' is not a valid IPv6 address"
+    fi
+
+    log STEP "ManagementIPv6Netmask"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "ManagementIPv6Netmask not required for deployment '${Deployment}'"
+    elif [ -z "$MgmtIPv6Mask" ] || is_placeholder_value "$MgmtIPv6Mask"; then
+        record_error "ManagementIPv6Netmask must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6_prefix "$MgmtIPv6Mask"; then
+        record_info "ManagementIPv6Netmask: ${MgmtIPv6Mask} (valid prefix)"
+    else
+        record_error "ManagementIPv6Netmask: '${MgmtIPv6Mask}' is not a valid prefix (0-128)"
+    fi
+
+    log STEP "DataIPv6Address"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "DataIPv6Address not required for deployment '${Deployment}'"
+    elif [ -z "$DataIPv6" ] || is_placeholder_value "$DataIPv6" || is_disabled_ipv6_value "$DataIPv6"; then
+        record_error "DataIPv6Address must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6 "$DataIPv6"; then
+        record_info "DataIPv6Address: ${DataIPv6} (valid IPv6)"
+    else
+        record_error "DataIPv6Address: '${DataIPv6}' is not a valid IPv6 address"
+    fi
+
+    log STEP "DataIPv6Gateway"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "DataIPv6Gateway not required for deployment '${Deployment}'"
+    elif [ -z "$DataIPv6GW" ] || is_placeholder_value "$DataIPv6GW" || is_disabled_ipv6_value "$DataIPv6GW"; then
+        record_error "DataIPv6Gateway must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6 "$DataIPv6GW"; then
+        record_info "DataIPv6Gateway: ${DataIPv6GW} (valid IPv6)"
+    else
+        record_error "DataIPv6Gateway: '${DataIPv6GW}' is not a valid IPv6 address"
+    fi
+
+    log STEP "DataIPv6Netmask"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "DataIPv6Netmask not required for deployment '${Deployment}'"
+    elif [ -z "$DataIPv6Mask" ] || is_placeholder_value "$DataIPv6Mask"; then
+        record_error "DataIPv6Netmask must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6_prefix "$DataIPv6Mask"; then
+        record_info "DataIPv6Netmask: ${DataIPv6Mask} (valid prefix)"
+    else
+        record_error "DataIPv6Netmask: '${DataIPv6Mask}' is not a valid prefix (0-128)"
+    fi
+
+    # -------------------------------------------------------------------------
+    # 6. DNS and NTP reachability
     # -------------------------------------------------------------------------
     log SECTION "DNS and NTP"
 
     log STEP "DNSv4"
-    if [ -z "$DNSv4" ]; then
+    if [ "$deployment_requires_ipv4" = false ]; then
+        record_info "DNSv4 not required for deployment '${Deployment}'"
+    elif [ -z "$DNSv4" ]; then
         record_error "DNSv4 is empty – install will fail without a reachable DNS server"
     elif is_valid_ipv4 "$DNSv4"; then
         record_info "DNSv4: ${DNSv4} (valid IPv4)"
@@ -742,6 +914,17 @@ validate_xml() {
         fi
     else
         record_error "DNSv4: '${DNSv4}' is not a valid IPv4 address"
+    fi
+
+    log STEP "DNSv6"
+    if [ "$deployment_requires_ipv6" = false ]; then
+        record_info "DNSv6 not required for deployment '${Deployment}'"
+    elif [ -z "$DNSv6" ] || is_placeholder_value "$DNSv6" || is_disabled_ipv6_value "$DNSv6"; then
+        record_error "DNSv6 must be set for deployment '${Deployment}'"
+    elif is_valid_ipv6 "$DNSv6"; then
+        record_info "DNSv6: ${DNSv6} (valid IPv6)"
+    else
+        record_error "DNSv6: '${DNSv6}' is not a valid IPv6 address"
     fi
 
     log STEP "NTP"
@@ -763,7 +946,7 @@ validate_xml() {
     fi
 
     # -------------------------------------------------------------------------
-    # 6. Optional but reviewed fields
+    # 7. Optional but reviewed fields
     # -------------------------------------------------------------------------
     log SECTION "Recommended and Optional Fields"
 
@@ -900,7 +1083,8 @@ generate_xml() {
     Replace all values marked REQUIRED:<description> with your actual values.
     Review all DEFAULT:<value> entries and change if needed.
     Do not rename this file – Cisco requires it to be named exactly ovf-env.xml.
-    Validate this file with:  ./cnc_xml_tool.sh --validate --xml ovf-env.xml
+    Command below is written oddly due to xml not allowing double dash incomments
+    Validate this file with:  ./cnc_xml_tool.sh - -validate - -xml ovf-env.xml
 ================================================================================
 -->
 <Environment
@@ -940,7 +1124,7 @@ generate_xml() {
       <!-- VM IDENTITY                                                         -->
       <!-- ================================================================== -->
 
-      <!-- VM hostname. Should match the --vmname argument in cnc_install_vm.sh -->
+      <!-- VM hostname. Should match the - -vmname argument in cnc_install_vm.sh -->
       <Property oe:key="VMName"
                 oe:value="REQUIRED:vm-hostname"/>
 
@@ -1073,9 +1257,12 @@ generate_xml() {
       <!-- DEPLOYMENT MODE                                                     -->
       <!-- ================================================================== -->
 
-      <!-- IP stack: cw_ipv4 for IPv4-only deployments.                       -->
+    <!-- IP stack mode. Valid values:                                        -->
+    <!--   - cnc_ipv4 : IPv4-only                                            -->
+    <!--   - cnc_ipv6 : IPv6-only                                            -->
+    <!--   - cnc_dual : dual-stack IPv4 + IPv6                               -->
       <Property oe:key="Deployment"
-                oe:value="cw_ipv4"/>
+            oe:value="cnc_ipv4"/>
 
       <!-- Kubernetes pod network (default /16 CIDR).                         -->
       <Property oe:key="K8sPodNetworkV4"
@@ -1253,6 +1440,7 @@ generate_report() {
 # MAIN
 # =============================================================================
 
+init_log_paths
 log_run_start "$@"
 parse_args "$@"
 load_network_conf_if_requested

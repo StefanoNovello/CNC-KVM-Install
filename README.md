@@ -24,6 +24,10 @@ A scripted workflow around five core tasks:
 4. VM image preparation and VM creation.
 5. Validation logs and summary reports.
 
+Optional helper:
+
+6. Cluster XML expansion from a single node-1 `ovf-env.xml`.
+
 The scripts are verbose by design and generate logs under `/var/log`.
 
 ---
@@ -68,6 +72,22 @@ Validate:
 ```bash
 ./cnc_xml_tool.sh --validate --xml ovf-env.xml --network-conf ./cnc_network.conf
 ```
+
+Optional: generate cluster node XMLs from node-1 XML (Python stdlib only):
+
+```bash
+python3 ./cnc_cluster_xml_helper.py \
+  --nodes 6 \
+  --output-dir ./cluster_xmls
+```
+
+Notes:
+- If `--input` is omitted, default input is `./ovf-env.xml`.
+- Source XML is treated as node 1, and output always includes node1..N.
+- Default output directory is `./cluster_xmls`.
+- Node roles are enforced as: nodes 1-3 `Hybrid`, nodes 4+ `Worker`.
+- `IsSeed` is enforced as `True` for node 1 and `False` for node 2+.
+- `ManagementVIPName` and `DataVIPName` stay identical across all generated nodes.
 
 ### 5) Install the VM
 
@@ -167,6 +187,29 @@ Built-in checks/features include:
 - extra disk creation.
 - ownership normalization (`qemu:qemu`) for image directory.
 - virt-install launch, validation, and run report.
+
+## `cnc_cluster_xml_helper.py`
+
+Purpose: create per-node cluster XML files from one node-1 `ovf-env.xml`.
+
+Built-in behavior/features include:
+
+- Python standard library only (no external packages).
+- Deployment-aware address handling (`cnc_ipv4`, `cnc_ipv6`, `cnc_dual`).
+- Per-node increment of interface addresses:
+  - `ManagementIPv4Address`, `DataIPv4Address`
+  - `ManagementIPv6Address`, `DataIPv6Address` (when required by deployment)
+- Role enforcement by node index:
+  - first 3 nodes -> `VMType=Hybrid`
+  - remaining nodes -> `VMType=Worker`
+- Seed enforcement by node index:
+  - node 1 -> `IsSeed=True`
+  - node 2+ -> `IsSeed=False`
+- Deterministic and unique node naming via generated `VMName` suffix (`-n<index>`).
+- If DNS VIP names are provided, values are preserved identically across nodes
+  (no per-node suffixing).
+- Safety check: `ManagementVIP` must not match `ManagementIPv4Address`, and
+  `DataVIP` must not match `DataIPv4Address` for any generated node.
 
 ---
 
